@@ -1,3 +1,4 @@
+
 from learning.vocabulary import (
     initialize_vocabulary,
     learn_word,
@@ -72,23 +73,27 @@ def main():
 
             action, result = eden.respond(user_message)
 
+            # ----------------------------------------
+            # TEACHING
+            # ----------------------------------------
+
             if action == "teach":
 
                 word = result
 
-                print(
-                    f"\nEden: I've encountered '{word}', "
-                    f"but I don't know what it means. "
-                    f"Could you teach me?"
-                )
+                learning_request = eden.build_learning_request(word)
+
+                print(f"\nEden: {learning_request}")
 
                 definition = input("\nYou (teacher): ").strip()
 
                 if not definition:
+
                     print(
                         "\nEden: I'll keep that word "
                         "on my learning list."
                     )
+
                     break
 
                 learn_word(word, definition)
@@ -98,7 +103,14 @@ def main():
                     f"I've learned '{word}'."
                 )
 
+                # Check the original message again.
+                # Other unfamiliar words will be handled
+                # one at a time.
                 continue
+
+            # ----------------------------------------
+            # FACT CONTRADICTION RESOLUTION
+            # ----------------------------------------
 
             if action == "clarify":
 
@@ -114,10 +126,12 @@ def main():
                 ).strip()
 
                 if not correct_information:
+
                     print(
                         "\nEden: I'll keep this "
                         "information unresolved for now."
                     )
+
                     break
 
                 success = eden.resolve_conflict(
@@ -126,11 +140,14 @@ def main():
                 )
 
                 if success:
+
                     print(
                         "\nEden: Thank you for clarifying. "
                         "I'll use that information from now on."
                     )
+
                 else:
+
                     print(
                         "\nEden: I couldn't resolve "
                         "that information."
@@ -138,10 +155,18 @@ def main():
 
                 break
 
+            # ----------------------------------------
+            # NORMAL ANSWER
+            # ----------------------------------------
+
             if action == "answer":
 
                 print(f"\nEden: {result}")
                 break
+
+        # --------------------------------------------
+        # AUTOMATIC CURIOSITY DEVELOPMENT
+        # --------------------------------------------
 
         if action == "answer":
 

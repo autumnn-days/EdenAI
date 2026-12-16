@@ -61,7 +61,10 @@ class EdenConversation:
             "they'd": ["they", "would"]
         }
 
-        return contractions.get(word.lower(), [word.lower()])
+        return contractions.get(
+            word.lower(),
+            [word.lower()]
+        )
 
     def find_unknown_words(self, message):
 
@@ -78,7 +81,10 @@ class EdenConversation:
 
             for part in parts:
 
-                if not knows_word(part) and part not in unknown:
+                if (
+                        not knows_word(part)
+                        and part not in unknown
+                ):
                     unknown.append(part)
 
         return unknown
@@ -106,12 +112,6 @@ class EdenConversation:
     # ------------------------------------------------
 
     def build_learning_request(self, word):
-        """
-        Construct a request using only words Eden has learned.
-
-        The unfamiliar word is included as the subject of
-        the question, not as something Eden understands.
-        """
 
         possible_requests = [
             f"What does {word} mean?",
@@ -142,7 +142,6 @@ class EdenConversation:
             if known:
                 return request
 
-        # Last resort: use the simplest known communication.
         if knows_word("what"):
             return f"What: {word}?"
 
@@ -185,12 +184,12 @@ class EdenConversation:
     # RESPONSE GENERATION
     # ------------------------------------------------
 
-    def generate_response(self, message):
+    def get_system_message(self):
 
         vocabulary = self.get_vocabulary_context()
         facts = self.get_fact_context()
 
-        system_message = f"""
+        return f"""
 You are Eden.
 
 You are developing your own way of communicating,
@@ -200,13 +199,20 @@ Your vocabulary is limited. This is intentional.
 
 COMMUNICATION:
 
-- Try to express what you want to say.
-- You do not need to produce complete sentences.
-- One word is a valid response.
-- Imperfect grammar is acceptable.
-- You can experiment with combinations of words.
+- Respond to the meaning and conversational purpose
+  of what the user says.
+- Give a meaningful response, not a random word.
+- Prefer natural, connected sentences when possible.
+- A short response is fine when it genuinely fits.
+- Only use a one-word response when that word is
+  actually a natural and meaningful reply.
+- If someone greets you, greet them back.
+- If someone asks an unclear question, ask them
+  to clarify using words you know.
+- Do not respond with an unrelated word.
+- Do not simply choose a random word from your vocabulary.
 - Do not automatically repeat the user's message.
-- Respond naturally and avoid unnecessary explanations.
+- Avoid unnecessary explanations.
 
 PERSONALITY:
 
@@ -234,6 +240,9 @@ IMPORTANT:
 - Never treat a guess as a confirmed fact.
 - You can express uncertainty.
 - You can experiment with language.
+- Use only learned vocabulary in your response.
+- Do not use a word just because it appears in the
+  conversation history.
 
 LEARNED VOCABULARY:
 
@@ -243,6 +252,10 @@ CONFIRMED FACTS:
 
 {facts}
 """
+
+    def generate_response(self, message):
+
+        system_message = self.get_system_message()
 
         messages = [
             {
@@ -262,23 +275,98 @@ CONFIRMED FACTS:
             model=self.model,
             messages=messages,
             options={
-                "temperature": 0.7,
+                "temperature": 0.5,
                 "top_p": 0.9
             }
         )
 
         draft = response["message"]["content"].strip()
 
+        # If Eden produces only one word, give it
+        # another opportunity to form a meaningful reply.
+
+        draft_words = re.findall(
+            r"\b[a-zA-Z]+(?:'[a-zA-Z]+)?\b",
+            draft
+        )
+
+        if len(draft_words) == 1:
+
+            retry_messages = messages + [
+                {
+                    "role": "assistant",
+                    "content": draft
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "Try again. Give a meaningful conversational "
+                        "response to what I said. Do not give a "
+                        "random or unrelated word. Use only words "
+                        "you have learned."
+                    )
+                }
+            ]
+
+            retry = ollama.chat(
+                model=self.model,
+                messages=retry_messages,
+                options={
+                    "temperature": 0.4,
+                    "top_p": 0.9
+                }
+            )
+
+            retry_draft = (
+                retry["message"]["content"].strip()
+            )
+
+            if retry_draft:
+                draft = retry_draft
+
+        # A final safeguard against meaningless
+        # one-word responses.
+
+        final_words = re.findall(
+            r"\b[a-zA-Z]+(?:'[a-zA-Z]+)?\b",
+            draft
+        )
+
+        if len(final_words) == 1:
+
+            normalized_message = message.lower().strip()
+
+            greetings = {
+                "hi",
+                "hello",
+                "hey"
+            }
+
+            if normalized_message in greetings:
+                draft = "Hello!"
+
+            elif normalized_message == "what":
+                draft = "What do you mean?"
+
+            else:
+                draft = "I do not know."
+
+        # Check every word Eden attempted to use.
+
         unknown_words = self.find_unknown_words(draft)
 
         for word in unknown_words:
             add_pending_word(word)
 
-        final_response = draft
+        # Do not allow unfamiliar words to appear
+        # as though Eden understands them.
+
+        final_response = self.replace_unknown_words(draft)
 
         if final_response:
             final_response = (
-                    final_response[0].upper() + final_response[1:]
+                    final_response[0].upper()
+                    + final_response[1:]
             )
 
         self.language_reflections.append({
@@ -394,7 +482,8 @@ CONFIRMED FACTS:
 
         incoming_unknown = self.find_unknown_words(message)
 
-        # Record every unfamiliar word.
+        # Record unfamiliar words.
+
         for word in incoming_unknown:
             add_pending_word(word)
 
@@ -406,24 +495,15 @@ CONFIRMED FACTS:
 
         if incoming_unknown:
 
-            # Ask about the first unfamiliar word.
-            # Do not let Llama guess its meaning.
-
             unknown_word = incoming_unknown[0]
 
-            answer = self.build_learning_request(unknown_word)
+            # Return the teach action so main.py
+            # can ask the teacher for a definition.
 
-            self.history.append({
-                "role": "user",
-                "content": safe_message
-            })
+            # Do not add the original message to history
+            # until Eden has learned its unfamiliar words.
 
-            self.history.append({
-                "role": "assistant",
-                "content": answer
-            })
-
-            return "answer", answer
+            return "teach", unknown_word
 
         # --------------------------------------------
         # FACT EXTRACTION
