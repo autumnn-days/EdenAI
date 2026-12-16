@@ -2,7 +2,7 @@
 import re
 import json
 import ollama
-
+# PUSH CHECK
 from learning.knowledge import extract_facts
 from learning.vocabulary import knows_word
 
