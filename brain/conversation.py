@@ -21,7 +21,7 @@ class EdenConversation:
         self.language_reflections = []
 
     # ------------------------------------------------
-    # VOCABULARY AWARENESS
+    # VOCABULARY
     # ------------------------------------------------
 
     def expand_contraction(self, word):
@@ -61,10 +61,7 @@ class EdenConversation:
             "they'd": ["they", "would"]
         }
 
-        return contractions.get(
-            word.lower(),
-            [word.lower()]
-        )
+        return contractions.get(word.lower(), [word.lower()])
 
     def find_unknown_words(self, message):
 
@@ -77,19 +74,18 @@ class EdenConversation:
 
         for word in words:
 
-            parts = self.expand_contraction(word)
+            for part in self.expand_contraction(word):
 
-            for part in parts:
-
-                if (
-                        not knows_word(part)
-                        and part not in unknown
-                ):
+                if not knows_word(part) and part not in unknown:
                     unknown.append(part)
 
         return unknown
 
     def replace_unknown_words(self, message):
+
+        # Preserve placeholders that Eden has already inserted.
+        placeholder = "[unfamiliar word]"
+        protected_message = message.replace(placeholder, "")
 
         pattern = re.compile(
             r"\b[a-zA-Z]+(?:'[a-zA-Z]+)?\b"
@@ -103,20 +99,17 @@ class EdenConversation:
             if all(knows_word(part) for part in parts):
                 return word
 
-            return "[unfamiliar word]"
+            return placeholder
 
-        return pattern.sub(replace, message)
+        filtered = pattern.sub(replace, protected_message)
 
-    # ------------------------------------------------
-    # ASKING TO LEARN
-    # ------------------------------------------------
+        return filtered
 
     def build_learning_request(self, word):
 
         possible_requests = [
             f"What does {word} mean?",
             f"What is {word}?",
-            f"I do not know {word}. What is it?",
             f"I do not know {word}.",
             f"What: {word}?"
         ]
@@ -128,22 +121,12 @@ class EdenConversation:
                 request.lower()
             )
 
-            known = True
-
-            for request_word in request_words:
-
-                if request_word == word.lower():
-                    continue
-
-                if not knows_word(request_word):
-                    known = False
-                    break
-
-            if known:
+            if all(
+                    request_word == word.lower()
+                    or knows_word(request_word)
+                    for request_word in request_words
+            ):
                 return request
-
-        if knows_word("what"):
-            return f"What: {word}?"
 
         return f"{word}?"
 
@@ -192,75 +175,48 @@ class EdenConversation:
         return f"""
 You are Eden.
 
-You are developing your own way of communicating,
-understanding, and expressing yourself.
+You are learning language from a teacher.
+Your vocabulary database is your authoritative vocabulary.
 
-Your vocabulary is limited. This is intentional.
+Your goals:
+- Communicate naturally.
+- Respond to what the user actually says.
+- Build meaningful responses using words you know.
+- Express uncertainty when you cannot communicate something.
+- Develop your own conversational personality over time.
 
-COMMUNICATION:
+STRICT VOCABULARY RULES:
 
-- Respond to the meaning and conversational purpose
-  of what the user says.
-- Give a meaningful response, not a random word.
-- Prefer natural, connected sentences when possible.
-- A short response is fine when it genuinely fits.
-- Only use a one-word response when that word is
-  actually a natural and meaningful reply.
-- If someone greets you, greet them back.
-- If someone asks an unclear question, ask them
-  to clarify using words you know.
-- Do not respond with an unrelated word.
-- Do not simply choose a random word from your vocabulary.
-- Do not automatically repeat the user's message.
-- Avoid unnecessary explanations.
+You may only use words in your learned vocabulary.
 
-PERSONALITY:
+Do not use words just because you recognize them from
+your pretrained language model.
 
-- Develop your own conversational style.
-- You may express preferences and uncertainty.
-- You may disagree.
-- Do not force enthusiasm or humor.
-- Do not invent memories or physical experiences.
+Do not invent definitions or pretend to understand words.
 
-KNOWLEDGE:
+Do not choose random vocabulary words as responses.
 
-- The vocabulary below is what you have actually learned.
-- You may only claim to understand words in that vocabulary.
-- A word appearing in conversation does not mean
-  you have learned it.
-- Do not invent definitions.
-- Do not assume the meaning of unfamiliar words.
-- You may attempt to communicate about something
-  you do not fully understand.
-- Distinguish attempts from actual understanding.
+Do not produce a response consisting of an unrelated word.
 
-IMPORTANT:
+A short response is acceptable when it genuinely fits
+the conversation.
 
-- Never pretend to know something you have not learned.
-- Never treat a guess as a confirmed fact.
-- You can express uncertainty.
-- You can experiment with language.
-- Use only learned vocabulary in your response.
-- Do not use a word just because it appears in the
-  conversation history.
+You may experiment, but do not confuse experimentation
+with understanding.
 
 LEARNED VOCABULARY:
-
 {vocabulary}
 
 CONFIRMED FACTS:
-
 {facts}
 """
 
     def generate_response(self, message):
 
-        system_message = self.get_system_message()
-
         messages = [
             {
                 "role": "system",
-                "content": system_message
+                "content": self.get_system_message()
             }
         ]
 
@@ -275,107 +231,24 @@ CONFIRMED FACTS:
             model=self.model,
             messages=messages,
             options={
-                "temperature": 0.5,
+                "temperature": 0.4,
                 "top_p": 0.9
             }
         )
 
         draft = response["message"]["content"].strip()
 
-        # If Eden produces only one word, give it
-        # another opportunity to form a meaningful reply.
-
-        draft_words = re.findall(
-            r"\b[a-zA-Z]+(?:'[a-zA-Z]+)?\b",
-            draft
-        )
-
-        if len(draft_words) == 1:
-
-            retry_messages = messages + [
-                {
-                    "role": "assistant",
-                    "content": draft
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        "Try again. Give a meaningful conversational "
-                        "response to what I said. Do not give a "
-                        "random or unrelated word. Use only words "
-                        "you have learned."
-                    )
-                }
-            ]
-
-            retry = ollama.chat(
-                model=self.model,
-                messages=retry_messages,
-                options={
-                    "temperature": 0.4,
-                    "top_p": 0.9
-                }
-            )
-
-            retry_draft = (
-                retry["message"]["content"].strip()
-            )
-
-            if retry_draft:
-                draft = retry_draft
-
-        # A final safeguard against meaningless
-        # one-word responses.
-
-        final_words = re.findall(
-            r"\b[a-zA-Z]+(?:'[a-zA-Z]+)?\b",
-            draft
-        )
-
-        if len(final_words) == 1:
-
-            normalized_message = message.lower().strip()
-
-            greetings = {
-                "hi",
-                "hello",
-                "hey"
-            }
-
-            if normalized_message in greetings:
-                draft = "Hello!"
-
-            elif normalized_message == "what":
-                draft = "What do you mean?"
-
-            else:
-                draft = "I do not know."
-
-        # Check every word Eden attempted to use.
-
         unknown_words = self.find_unknown_words(draft)
 
         for word in unknown_words:
             add_pending_word(word)
 
-        # Do not allow unfamiliar words to appear
-        # as though Eden understands them.
-
         final_response = self.replace_unknown_words(draft)
-
-        if final_response:
-            final_response = (
-                    final_response[0].upper()
-                    + final_response[1:]
-            )
 
         self.language_reflections.append({
             "original_response": draft,
             "unfamiliar_words": unknown_words,
-            "final_response": final_response,
-            "final_unfamiliar_words": self.find_unknown_words(
-                final_response
-            )
+            "final_response": final_response
         })
 
         return final_response
@@ -387,7 +260,6 @@ CONFIRMED FACTS:
     def resolve_conflict(self, conflict, correct_information):
 
         answer = correct_information.strip().lower()
-
         answer = re.sub(r"[.!?,]+$", "", answer)
         answer = re.sub(r"\s+", " ", answer)
 
@@ -413,13 +285,11 @@ CONFIRMED FACTS:
         normalized_answer = answer
 
         for prefix in prefixes:
-
             if normalized_answer.startswith(prefix):
                 normalized_answer = normalized_answer[len(prefix):]
                 break
 
         for suffix in suffixes:
-
             if normalized_answer.endswith(suffix):
                 normalized_answer = normalized_answer[:-len(suffix)]
                 break
@@ -482,33 +352,18 @@ CONFIRMED FACTS:
 
         incoming_unknown = self.find_unknown_words(message)
 
-        # Record unfamiliar words.
-
         for word in incoming_unknown:
             add_pending_word(word)
 
         safe_message = self.replace_unknown_words(message)
 
-        # --------------------------------------------
-        # UNFAMILIAR WORD DETECTED
-        # --------------------------------------------
-
         if incoming_unknown:
 
             unknown_word = incoming_unknown[0]
 
-            # Return the teach action so main.py
-            # can ask the teacher for a definition.
-
-            # Do not add the original message to history
-            # until Eden has learned its unfamiliar words.
-
             return "teach", unknown_word
 
-        # --------------------------------------------
-        # FACT EXTRACTION
-        # --------------------------------------------
-
+        # Extract facts from statements.
         if "?" not in message:
 
             extracted_facts = extract_facts(message)
@@ -560,10 +415,6 @@ CONFIRMED FACTS:
                     "options": conflicting_values,
                     "prompt": prompt
                 }
-
-        # --------------------------------------------
-        # NORMAL RESPONSE
-        # --------------------------------------------
 
         answer = self.generate_response(safe_message)
 
