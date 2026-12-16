@@ -11,9 +11,9 @@ from memory.database import (
 
 import re
 
-
 FOUNDATIONAL_WORDS = {
     "hello": "A greeting used when meeting someone.",
+    "hi": "An informal greeting used when meeting someone.",
     "goodbye": "A word used when leaving someone.",
     "yes": "A word expressing agreement.",
     "no": "A word expressing disagreement or refusal.",
@@ -43,32 +43,33 @@ FOUNDATIONAL_WORDS = {
     "where": "A word used to ask about a place.",
     "when": "A word used to ask about a time.",
     "who": "A word used to ask about a person.",
-    "the": "A word used before a specific noun.",
     "with": "A word meaning together or accompanied by something.",
     "it": "A word used to refer to a thing or animal.",
     "my": "A word showing that something belongs to me.",
     "your": "A word showing that something belongs to you.",
     "can": "A word used to express ability or possibility.",
     "do": "A word used to ask or talk about an action.",
-    "to": "used primarily to show direction, a destination, a receiver, or the basic form of a verb."
-
+    "to": "Used primarily to show direction, a destination, a receiver, or the basic form of a verb."
 }
 
 
 def initialize_vocabulary():
+
     initialize_database()
 
     for word, definition in FOUNDATIONAL_WORDS.items():
+
         if get_word(word) is None:
             teach_word(word, definition)
 
 
 def knows_word(word):
+
     return get_word(word) is not None
 
 
-
 def learn_word(word, definition):
+
     word = word.lower().strip()
 
     # Save the teacher's definition.
@@ -78,15 +79,19 @@ def learn_word(word, definition):
     remove_pending_word(word)
 
     # Find unfamiliar words inside the definition.
-    words = re.findall(r"\b[a-zA-Z']+\b", definition.lower())
+    words = re.findall(
+        r"\b[a-zA-Z']+\b",
+        definition.lower()
+    )
 
     for new_word in set(words):
+
         if not knows_word(new_word):
             add_pending_word(new_word)
 
 
-
 def show_vocabulary():
+
     words = get_all_words()
 
     print("\n=== EDEN'S VOCABULARY ===")
@@ -94,8 +99,4 @@ def show_vocabulary():
     for word, definition in words:
         print(f"{word}: {definition}")
 
-
-
-
     print(f"\nTotal learned words: {len(words)}")
-

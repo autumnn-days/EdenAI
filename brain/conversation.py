@@ -1,7 +1,8 @@
 
 import re
-import json
 import ollama
+import json
+from datetime import datetime
 
 from learning.knowledge import extract_facts
 from learning.vocabulary import knows_word
@@ -16,17 +17,49 @@ from memory.database import (
 
 class EdenConversation:
 
+    DEBUG = True
+
     def __init__(self):
         self.model = "llama3.2"
         self.history = []
         self.language_reflections = []
 
-        # Keeps track of a message while Eden learns its words.
+        # Preserve the message while Eden learns its words.
         self.pending_message = None
+
+        # Track words already recorded during this message.
         self.recorded_pending_words = set()
 
+        self.debug("INITIALIZATION", {
+            "model": self.model,
+            "debug": self.DEBUG
+        })
+
     # ------------------------------------------------
-    # VOCABULARY
+    # DEBUGGING
+    # ------------------------------------------------
+
+    def debug(self, title, data=None):
+
+        if not self.DEBUG:
+            return
+
+        timestamp = datetime.now().strftime("%H:%M:%S")
+
+        print("\n" + "=" * 65)
+        print(f"[EDEN DEBUG {timestamp}] {title}")
+        print("=" * 65)
+
+        if data is not None:
+            if isinstance(data, (dict, list)):
+                print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
+            else:
+                print(repr(data))
+
+        print("=" * 65)
+
+    # ------------------------------------------------
+    # VOCABULARY AWARENESS
     # ------------------------------------------------
 
     def expand_contraction(self, word):
@@ -68,18 +101,6 @@ class EdenConversation:
 
         return contractions.get(word.lower(), [word.lower()])
 
-    def word_is_known(self, word):
-
-        word = word.lower()
-
-        # A contraction can be taught as its own word.
-        if knows_word(word):
-            return True
-
-        parts = self.expand_contraction(word)
-
-        return all(knows_word(part) for part in parts)
-
     def find_unknown_words(self, message):
 
         words = re.findall(
@@ -91,9 +112,18 @@ class EdenConversation:
 
         for word in words:
 
-            if not self.word_is_known(word):
-                if word not in unknown:
-                    unknown.append(word)
+            parts = self.expand_contraction(word)
+
+            for part in parts:
+
+                if not knows_word(part) and part not in unknown:
+                    unknown.append(part)
+
+        self.debug("VOCABULARY CHECK", {
+            "message": message,
+            "words_found": words,
+            "unknown_words": unknown
+        })
 
         return unknown
 
@@ -106,16 +136,24 @@ class EdenConversation:
         def replace(match):
 
             word = match.group(0)
+            parts = self.expand_contraction(word)
 
-            if self.word_is_known(word):
+            if all(knows_word(part) for part in parts):
                 return word
 
             return "[unfamiliar word]"
 
-        return pattern.sub(replace, message)
+        result = pattern.sub(replace, message)
+
+        self.debug("UNKNOWN WORD REPLACEMENT", {
+            "original": message,
+            "result": result
+        })
+
+        return result
 
     # ------------------------------------------------
-    # TEACHING
+    # ASKING TO LEARN
     # ------------------------------------------------
 
     def build_learning_request(self, word):
@@ -123,6 +161,7 @@ class EdenConversation:
         possible_requests = [
             f"What does {word} mean?",
             f"What is {word}?",
+            f"I do not know {word}. What is it?",
             f"I do not know {word}.",
             f"What: {word}?"
         ]
@@ -134,17 +173,29 @@ class EdenConversation:
                 request.lower()
             )
 
-            if all(
-                    self.word_is_known(request_word)
-                    for request_word in request_words
-                    if request_word != word.lower()
-            ):
+            known = True
+
+            for request_word in request_words:
+
+                if request_word == word.lower():
+                    continue
+
+                if not knows_word(request_word):
+                    known = False
+                    break
+
+            if known:
+                self.debug("LEARNING REQUEST SELECTED", request)
                 return request
 
-        if self.word_is_known("what"):
-            return f"What: {word}?"
+        if knows_word("what"):
+            request = f"What: {word}?"
+        else:
+            request = f"{word}?"
 
-        return f"{word}?"
+        self.debug("LEARNING REQUEST FALLBACK", request)
+
+        return request
 
     # ------------------------------------------------
     # KNOWLEDGE CONTEXT
@@ -154,10 +205,17 @@ class EdenConversation:
 
         words = get_all_words()
 
-        return "\n".join(
+        context = "\n".join(
             f"{word}: {definition}"
             for word, definition in words
         )
+
+        self.debug("VOCABULARY CONTEXT", {
+            "word_count": len(words),
+            "context": context
+        })
+
+        return context
 
     def get_fact_context(self):
 
@@ -166,7 +224,7 @@ class EdenConversation:
         if not facts:
             return "No confirmed facts have been learned."
 
-        return "\n".join(
+        context = "\n".join(
             f"{subject} {relationship} {information}"
             for (
                 fact_id,
@@ -179,181 +237,54 @@ class EdenConversation:
             ) in facts
         )
 
+        self.debug("CONFIRMED FACT CONTEXT", context)
+
+        return context
+
     # ------------------------------------------------
-    # MODEL HELPERS
+    # OLLAMA
     # ------------------------------------------------
 
-    def ask_model(self, messages, temperature=0.2, json_mode=False):
+    def ask_model(self, messages, temperature=0.7):
 
-        options = {
-            "temperature": temperature,
-            "top_p": 0.9
-        }
-
-        arguments = {
+        self.debug("OLLAMA REQUEST", {
             "model": self.model,
-            "messages": messages,
-            "options": options
-        }
-
-        if json_mode:
-            arguments["format"] = "json"
-
-        response = ollama.chat(**arguments)
-
-        return response["message"]["content"].strip()
-
-    def parse_json(self, response):
+            "temperature": temperature,
+            "messages": messages
+        })
 
         try:
-            result = json.loads(response)
 
-            if isinstance(result, dict):
-                return result
-
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-        return {}
-
-    # ------------------------------------------------
-    # UNDERSTANDING THE USER
-    # ------------------------------------------------
-
-    def interpret_message(self, message):
-
-        conversation = "\n".join(
-            f"{entry['role']}: {entry['content']}"
-            for entry in self.history[-12:]
-        )
-
-        prompt = f"""
-You are interpreting a conversation for Eden.
-
-Do not write Eden's reply.
-
-Understand what the user is communicating.
-
-Consider:
-- The latest message.
-- Earlier messages.
-- What the user might be asking.
-- Whether the user is greeting Eden.
-- Whether the user is asking a question.
-- Whether the user is continuing an earlier thought.
-- Whether the message is unclear.
-
-Do not invent meanings for unfamiliar words.
-
-A short message can still have a clear conversational purpose.
-Do not interpret every short message as a request for
-a word association.
-
-Return JSON in this exact format:
-
-{{
-    "intent": "What the user is communicating",
-    "response_goal": "What a relevant response should accomplish"
-}}
-
-CONVERSATION:
-{conversation}
-
-LATEST MESSAGE:
-{message}
-"""
-
-        result = self.ask_model(
-            [
-                {
-                    "role": "system",
-                    "content": (
-                        "You interpret conversational meaning. "
-                        "Return only valid JSON."
-                    )
-                },
-                {
-                    "role": "user",
-                    "content": prompt
+            response = ollama.chat(
+                model=self.model,
+                messages=messages,
+                options={
+                    "temperature": temperature,
+                    "top_p": 0.9
                 }
-            ],
-            temperature=0.1,
-            json_mode=True
-        )
-
-        interpretation = self.parse_json(result)
-
-        return {
-            "intent": interpretation.get(
-                "intent",
-                "The user's intent is unclear."
-            ),
-            "response_goal": interpretation.get(
-                "response_goal",
-                "Respond to the user appropriately."
             )
-        }
 
-    # ------------------------------------------------
-    # RESPONSE VALIDATION
-    # ------------------------------------------------
+            content = response["message"]["content"]
 
-    def response_is_relevant(self, candidate):
+            self.debug("OLLAMA RAW RESPONSE", {
+                "content": content,
+                "length": len(content),
+                "done_reason": response.get("done_reason"),
+                "total_duration": response.get("total_duration"),
+                "prompt_eval_count": response.get("prompt_eval_count"),
+                "eval_count": response.get("eval_count")
+            })
 
-        conversation = "\n".join(
-            f"{entry['role']}: {entry['content']}"
-            for entry in self.history[-12:]
-        )
+            return content.strip()
 
-        prompt = f"""
-Evaluate Eden's proposed response.
+        except Exception as error:
 
-CONVERSATION:
-{conversation}
+            self.debug("OLLAMA ERROR", {
+                "error": str(error),
+                "error_type": type(error).__name__
+            })
 
-PROPOSED RESPONSE:
-{candidate}
-
-A response is relevant when it:
-- Addresses what the user communicated.
-- Answers the user's question when possible.
-- Naturally continues the conversation.
-- Asks for clarification when appropriate.
-
-A response is not relevant when it:
-- Is a random word association.
-- Changes the subject without reason.
-- Does not address the conversation.
-
-Return JSON:
-
-{{
-    "relevant": true,
-    "reason": "Brief explanation"
-}}
-"""
-
-        result = self.ask_model(
-            [
-                {
-                    "role": "system",
-                    "content": (
-                        "Evaluate conversational relevance strictly. "
-                        "Return only valid JSON."
-                    )
-                },
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            temperature=0.1,
-            json_mode=True
-        )
-
-        evaluation = self.parse_json(result)
-
-        return evaluation.get("relevant") is True
+            raise
 
     # ------------------------------------------------
     # RESPONSE GENERATION
@@ -361,57 +292,53 @@ Return JSON:
 
     def generate_response(self, message):
 
+        self.debug("RESPONSE GENERATION STARTED", {
+            "message": message,
+            "history": self.history
+        })
+
         vocabulary = self.get_vocabulary_context()
         facts = self.get_fact_context()
-
-        interpretation = self.interpret_message(message)
 
         system_message = f"""
 You are Eden.
 
-You are learning to communicate and understand the world.
+You are developing your own way of communicating,
+understanding, and expressing yourself.
 
 Your vocabulary is limited. This is intentional.
 
-YOUR UNDERSTANDING OF THE USER:
-
-Intent:
-{interpretation['intent']}
-
-Response goal:
-{interpretation['response_goal']}
-
-CONVERSATION:
-Use the conversation history.
-Understand the latest message in its context.
-
 COMMUNICATION:
-- Respond to what the user actually means.
-- Do not produce random word associations.
-- Do not choose a word just because it is related
-  to something the user said.
-- One-word responses are acceptable only when
-  they genuinely make sense.
+- Respond to what the user actually says.
+- Consider the conversation history.
+- Do not randomly associate words with each other.
+- Do not respond with an unrelated word.
+- A short response is acceptable when it makes sense.
 - Ask questions when you need clarification.
-- You may express uncertainty.
 - Try to communicate naturally.
-
-VOCABULARY:
-- Only use words in the learned vocabulary below.
-- Do not assume you know unfamiliar words.
-- Do not invent definitions.
-- Do not claim to understand something you have not learned.
-
-KNOWLEDGE:
-- The facts below are confirmed information.
-- Do not treat guesses as confirmed facts.
-- You may express uncertainty about things you do not know.
+- Do not automatically repeat the user's message.
 
 PERSONALITY:
 - Develop your own conversational style.
+- You may express preferences and uncertainty.
+- You may disagree.
 - Do not force enthusiasm or humor.
 - Do not invent memories or physical experiences.
-- You may disagree with the user.
+
+KNOWLEDGE:
+- The vocabulary below is what you have actually learned.
+- You may only claim to understand words in that vocabulary.
+- A word appearing in conversation does not mean
+  you have learned it.
+- Do not invent definitions.
+- Do not assume the meaning of unfamiliar words.
+- Distinguish attempts from actual understanding.
+
+IMPORTANT:
+- Never pretend to know something you have not learned.
+- Never treat a guess as a confirmed fact.
+- You can express uncertainty.
+- You can experiment with language.
 
 LEARNED VOCABULARY:
 
@@ -420,95 +347,56 @@ LEARNED VOCABULARY:
 CONFIRMED FACTS:
 
 {facts}
-
-Write only the response you want to communicate.
 """
 
-        retry_feedback = ""
+        messages = [
+            {
+                "role": "system",
+                "content": system_message
+            }
+        ]
 
-        for attempt in range(3):
+        messages.extend(self.history)
 
-            current_system_message = system_message
+        self.debug("HISTORY SENT TO MODEL", messages)
 
-            if retry_feedback:
-                current_system_message += f"""
+        draft = self.ask_model(messages)
 
-Your previous attempt was rejected.
+        self.debug("GENERATED DRAFT", draft)
 
-{retry_feedback}
+        unknown_words = self.find_unknown_words(draft)
 
-Try again with a different response.
-"""
-
-            messages = [
-                {
-                    "role": "system",
-                    "content": current_system_message
-                }
-            ]
-
-            messages.extend(self.history)
-
-            draft = self.ask_model(
-                messages,
-                temperature=0.3
-            )
-
-            draft = draft.strip().strip('"')
-
-            if not draft:
-                retry_feedback = (
-                    "Your response was empty. "
-                    "Try to communicate something meaningful."
-                )
-                continue
-
-            unknown_words = self.find_unknown_words(draft)
-
-            if unknown_words:
-
-                for word in unknown_words:
-                    if word not in self.recorded_pending_words:
-                        add_pending_word(word)
-                        self.recorded_pending_words.add(word)
-
-                retry_feedback = (
-                        "Your response contained unfamiliar words: "
-                        + ", ".join(unknown_words)
-                        + ". Use only learned vocabulary."
-                )
-
-                continue
-
-            if not self.response_is_relevant(draft):
-
-                retry_feedback = (
-                    "Your response was not relevant to the "
-                    "conversation. Address the user's actual message."
-                )
-
-                continue
-
-            final_response = (
-                    draft[0].upper() + draft[1:]
-            )
-
-            self.language_reflections.append({
-                "interpretation": interpretation,
-                "response": final_response,
-                "unfamiliar_words": []
-            })
-
-            return final_response
-
-        # Never replace a failed response with an unrelated word.
-        self.language_reflections.append({
-            "interpretation": interpretation,
-            "response": None,
-            "unfamiliar_words": []
+        self.debug("GENERATED RESPONSE VALIDATION", {
+            "draft": draft,
+            "unknown_words": unknown_words,
+            "contains_unknown_words": bool(unknown_words)
         })
 
-        return ""
+        for word in unknown_words:
+            add_pending_word(word)
+
+        final_response = draft
+
+        if final_response:
+            final_response = (
+                    final_response[0].upper() + final_response[1:]
+            )
+
+        self.language_reflections.append({
+            "original_response": draft,
+            "unfamiliar_words": unknown_words,
+            "final_response": final_response,
+            "final_unfamiliar_words": self.find_unknown_words(
+                final_response
+            )
+        })
+
+        self.debug("FINAL RESPONSE", {
+            "response": final_response,
+            "unknown_words": unknown_words
+        })
+
+        return final_response
 
     # ------------------------------------------------
     # FACT CONTRADICTION RESOLUTION
@@ -543,11 +431,13 @@ Try again with a different response.
         normalized_answer = answer
 
         for prefix in prefixes:
+
             if normalized_answer.startswith(prefix):
                 normalized_answer = normalized_answer[len(prefix):]
                 break
 
         for suffix in suffixes:
+
             if normalized_answer.endswith(suffix):
                 normalized_answer = normalized_answer[:-len(suffix)]
                 break
@@ -580,6 +470,11 @@ Try again with a different response.
         )
 
         if matching_option is None:
+            self.debug("CONFLICT RESOLUTION FAILED", {
+                "answer": answer,
+                "normalized_answer": normalized_answer,
+                "options": options
+            })
             return False
 
         success = resolve_fact_conflict(
@@ -587,6 +482,11 @@ Try again with a different response.
             relationship=conflict["relationship"],
             correct_information=matching_option
         )
+
+        self.debug("CONFLICT RESOLUTION RESULT", {
+            "success": success,
+            "correct_information": matching_option
+        })
 
         if success:
             self.history.append({
@@ -609,16 +509,56 @@ Try again with a different response.
 
         message = message.strip()
 
+        self.debug("NEW RESPOND CALL", {
+            "message": message,
+            "history_length": len(self.history),
+            "pending_message": self.pending_message
+        })
+
         # --------------------------------------------
-        # TRACK THE MESSAGE BEING PROCESSED
+        # PRESERVE ORIGINAL MESSAGE
         # --------------------------------------------
 
-        if self.pending_message != message:
+        if self.pending_message is None:
 
             self.pending_message = message
             self.recorded_pending_words = set()
 
-        incoming_unknown = self.find_unknown_words(message)
+            self.debug("NEW PENDING MESSAGE", message)
+
+        elif self.pending_message != message:
+
+            self.debug("PENDING MESSAGE CHANGED", {
+                "old": self.pending_message,
+                "new": message
+            })
+
+            self.pending_message = message
+            self.recorded_pending_words = set()
+
+        # Always process the original message.
+        original_message = self.pending_message
+
+        # --------------------------------------------
+        # VOCABULARY CHECK
+        # --------------------------------------------
+
+        incoming_unknown = self.find_unknown_words(
+            original_message
+        )
+
+        for word in incoming_unknown:
+
+            if word not in self.recorded_pending_words:
+
+                add_pending_word(word)
+                self.recorded_pending_words.add(word)
+
+        self.debug("INCOMING MESSAGE RESULT", {
+            "original_message": original_message,
+            "unknown_words": incoming_unknown,
+            "known": len(incoming_unknown) == 0
+        })
 
         # --------------------------------------------
         # TEACH UNKNOWN WORDS ONE AT A TIME
@@ -626,22 +566,34 @@ Try again with a different response.
 
         if incoming_unknown:
 
-            for word in incoming_unknown:
-
-                if word not in self.recorded_pending_words:
-                    add_pending_word(word)
-                    self.recorded_pending_words.add(word)
-
             unknown_word = incoming_unknown[0]
+
+            learning_request = self.build_learning_request(
+                unknown_word
+            )
+
+            self.debug("TEACHING ACTION", {
+                "word": unknown_word,
+                "request": learning_request,
+                "remaining_unknown_words": incoming_unknown
+            })
 
             return "teach", unknown_word
 
         # --------------------------------------------
-        # THE ORIGINAL MESSAGE CAN NOW BE PROCESSED
+        # ALL WORDS ARE NOW KNOWN
         # --------------------------------------------
 
-        safe_message = self.replace_unknown_words(message)
+        safe_message = self.replace_unknown_words(
+            original_message
+        )
 
+        self.debug("MESSAGE READY FOR CONVERSATION", {
+            "original": original_message,
+            "safe": safe_message
+        })
+
+        # Add the user message BEFORE generating the response.
         self.history.append({
             "role": "user",
             "content": safe_message
@@ -650,13 +602,19 @@ Try again with a different response.
         self.pending_message = None
         self.recorded_pending_words = set()
 
+        self.debug("USER MESSAGE ADDED TO HISTORY", self.history)
+
         # --------------------------------------------
         # FACT EXTRACTION
         # --------------------------------------------
 
-        if "?" not in message:
+        if "?" not in original_message:
 
-            extracted_facts = extract_facts(message)
+            self.debug("FACT EXTRACTION STARTED", original_message)
+
+            extracted_facts = extract_facts(original_message)
+
+            self.debug("FACT EXTRACTION RESULTS", extracted_facts)
 
             for fact in extracted_facts:
 
@@ -694,6 +652,12 @@ Try again with a different response.
                     "content": prompt
                 })
 
+                self.debug("FACT CONFLICT DETECTED", {
+                    "subject": fact["subject"],
+                    "relationship": fact["relationship"],
+                    "options": conflicting_values
+                })
+
                 return "clarify", {
                     "subject": fact["subject"],
                     "relationship": fact["relationship"],
@@ -702,14 +666,24 @@ Try again with a different response.
                 }
 
         # --------------------------------------------
-        # NORMAL CONVERSATION
+        # NORMAL RESPONSE
         # --------------------------------------------
 
-        answer = self.generate_response(message)
+        self.debug("NORMAL RESPONSE STARTED", {
+            "message": original_message
+        })
+
+        answer = self.generate_response(original_message)
 
         self.history.append({
             "role": "assistant",
             "content": answer
+        })
+
+        self.debug("CONVERSATION TURN COMPLETE", {
+            "user": original_message,
+            "eden": answer,
+            "history": self.history
         })
 
         return "answer", answer
