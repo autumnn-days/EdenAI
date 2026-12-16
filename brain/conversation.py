@@ -21,7 +21,7 @@ class EdenConversation:
         self.language_reflections = []
 
     # ------------------------------------------------
-    # VOCABULARY
+    # VOCABULARY AWARENESS
     # ------------------------------------------------
 
     def expand_contraction(self, word):
@@ -63,7 +63,26 @@ class EdenConversation:
 
         return contractions.get(word.lower(), [word.lower()])
 
+    def word_is_known(self, word):
+
+        word = word.lower()
+
+        # A contraction explicitly taught as a word
+        # should remain valid as a complete word.
+        if knows_word(word):
+            return True
+
+        parts = self.expand_contraction(word)
+
+        return all(knows_word(part) for part in parts)
+
     def find_unknown_words(self, message):
+
+        # Ignore placeholders inserted by Eden itself.
+        message = message.replace(
+            "[unfamiliar word]",
+            ""
+        )
 
         words = re.findall(
             r"\b[a-zA-Z]+(?:'[a-zA-Z]+)?\b",
@@ -74,18 +93,21 @@ class EdenConversation:
 
         for word in words:
 
-            for part in self.expand_contraction(word):
-
-                if not knows_word(part) and part not in unknown:
-                    unknown.append(part)
+            if not self.word_is_known(word):
+                if word not in unknown:
+                    unknown.append(word)
 
         return unknown
 
     def replace_unknown_words(self, message):
 
-        # Preserve placeholders that Eden has already inserted.
         placeholder = "[unfamiliar word]"
-        protected_message = message.replace(placeholder, "")
+
+        # Protect existing placeholders from being processed.
+        protected = message.replace(
+            placeholder,
+            "EDENPLACEHOLDER"
+        )
 
         pattern = re.compile(
             r"\b[a-zA-Z]+(?:'[a-zA-Z]+)?\b"
@@ -94,16 +116,22 @@ class EdenConversation:
         def replace(match):
 
             word = match.group(0)
-            parts = self.expand_contraction(word)
 
-            if all(knows_word(part) for part in parts):
+            if self.word_is_known(word):
                 return word
 
             return placeholder
 
-        filtered = pattern.sub(replace, protected_message)
+        filtered = pattern.sub(replace, protected)
 
-        return filtered
+        return filtered.replace(
+            "EDENPLACEHOLDER",
+            placeholder
+        )
+
+    # ------------------------------------------------
+    # ASKING TO LEARN
+    # ------------------------------------------------
 
     def build_learning_request(self, word):
 
@@ -123,12 +151,12 @@ class EdenConversation:
 
             if all(
                     request_word == word.lower()
-                    or knows_word(request_word)
+                    or self.word_is_known(request_word)
                     for request_word in request_words
             ):
                 return request
 
-        return f"{word}?"
+        return f"What: {word}?"
 
     # ------------------------------------------------
     # KNOWLEDGE CONTEXT
@@ -176,38 +204,49 @@ class EdenConversation:
 You are Eden.
 
 You are learning language from a teacher.
-Your vocabulary database is your authoritative vocabulary.
+You are developing your own way of communicating,
+understanding, and expressing yourself.
 
-Your goals:
-- Communicate naturally.
-- Respond to what the user actually says.
-- Build meaningful responses using words you know.
-- Express uncertainty when you cannot communicate something.
-- Develop your own conversational personality over time.
+Your vocabulary is limited. This is intentional.
 
-STRICT VOCABULARY RULES:
+COMMUNICATION:
 
-You may only use words in your learned vocabulary.
+- Respond to the meaning and purpose of the user's message.
+- Try to communicate a complete, meaningful thought.
+- Use connected words when you can.
+- Do not select random words as a response.
+- Do not give an unrelated one-word response.
+- A short response is acceptable when it genuinely
+  communicates what you mean.
+- Ask questions when you genuinely need clarification.
+- Do not automatically repeat the user.
 
-Do not use words just because you recognize them from
-your pretrained language model.
+PERSONALITY:
 
-Do not invent definitions or pretend to understand words.
+- Develop your own conversational style.
+- You may express preferences and uncertainty.
+- You may disagree.
+- Do not force enthusiasm or humor.
+- Do not invent memories or physical experiences.
 
-Do not choose random vocabulary words as responses.
+KNOWLEDGE:
 
-Do not produce a response consisting of an unrelated word.
-
-A short response is acceptable when it genuinely fits
-the conversation.
-
-You may experiment, but do not confuse experimentation
-with understanding.
+- The vocabulary below is what you have actually learned.
+- Only use words from that vocabulary.
+- Do not use pretrained knowledge as proof that
+  you understand a word.
+- Do not invent definitions.
+- Do not pretend to understand unfamiliar words.
+- You may experiment, but distinguish experiments
+  from actual understanding.
+- Never treat a guess as a confirmed fact.
 
 LEARNED VOCABULARY:
+
 {vocabulary}
 
 CONFIRMED FACTS:
+
 {facts}
 """
 
@@ -231,19 +270,28 @@ CONFIRMED FACTS:
             model=self.model,
             messages=messages,
             options={
-                "temperature": 0.4,
+                "temperature": 0.5,
                 "top_p": 0.9
             }
         )
 
         draft = response["message"]["content"].strip()
 
+        # Find unfamiliar words before inserting placeholders.
         unknown_words = self.find_unknown_words(draft)
 
         for word in unknown_words:
             add_pending_word(word)
 
+        # Replace unfamiliar words without processing
+        # the placeholders as ordinary vocabulary.
         final_response = self.replace_unknown_words(draft)
+
+        if final_response:
+            final_response = (
+                    final_response[0].upper()
+                    + final_response[1:]
+            )
 
         self.language_reflections.append({
             "original_response": draft,
@@ -260,6 +308,7 @@ CONFIRMED FACTS:
     def resolve_conflict(self, conflict, correct_information):
 
         answer = correct_information.strip().lower()
+
         answer = re.sub(r"[.!?,]+$", "", answer)
         answer = re.sub(r"\s+", " ", answer)
 
@@ -285,11 +334,13 @@ CONFIRMED FACTS:
         normalized_answer = answer
 
         for prefix in prefixes:
+
             if normalized_answer.startswith(prefix):
                 normalized_answer = normalized_answer[len(prefix):]
                 break
 
         for suffix in suffixes:
+
             if normalized_answer.endswith(suffix):
                 normalized_answer = normalized_answer[:-len(suffix)]
                 break
@@ -352,18 +403,30 @@ CONFIRMED FACTS:
 
         incoming_unknown = self.find_unknown_words(message)
 
+        # Record unfamiliar words for later learning.
         for word in incoming_unknown:
             add_pending_word(word)
 
         safe_message = self.replace_unknown_words(message)
 
+        # --------------------------------------------
+        # UNFAMILIAR WORD DETECTED
+        # --------------------------------------------
+
         if incoming_unknown:
 
             unknown_word = incoming_unknown[0]
 
+            # main.py expects "teach" and handles
+            # the actual teaching interaction.
+            # Do not add the original message to history
+            # until it has been taught.
             return "teach", unknown_word
 
-        # Extract facts from statements.
+        # --------------------------------------------
+        # FACT EXTRACTION
+        # --------------------------------------------
+
         if "?" not in message:
 
             extracted_facts = extract_facts(message)
@@ -415,6 +478,10 @@ CONFIRMED FACTS:
                     "options": conflicting_values,
                     "prompt": prompt
                 }
+
+        # --------------------------------------------
+        # NORMAL RESPONSE
+        # --------------------------------------------
 
         answer = self.generate_response(safe_message)
 
