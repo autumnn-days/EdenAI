@@ -2,6 +2,7 @@
 import sqlite3
 from pathlib import Path
 
+
 DATABASE_PATH = Path(__file__).parent.parent / "data" / "eden.db"
 
 
@@ -42,6 +43,7 @@ def initialize_database():
                                                                         UNIQUE(subject, relation, object)
                                )
                            """)
+
         connection.execute("""
                            CREATE TABLE IF NOT EXISTS curiosities (
                                                                       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,6 +67,7 @@ def initialize_database():
                                ALTER TABLE relationships
                                    ADD COLUMN reasoning TEXT DEFAULT ''
                                """)
+
         connection.execute("""
                            CREATE TABLE IF NOT EXISTS facts (
                                                                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -78,6 +81,24 @@ def initialize_database():
                                                                 UNIQUE(subject, relationship, information)
                                )
                            """)
+
+        # ----------------------------------------
+        # GRAMMAR PATTERNS
+        # ----------------------------------------
+
+        connection.execute("""
+                           CREATE TABLE IF NOT EXISTS grammar_patterns (
+                                                                           id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                                                           pattern TEXT NOT NULL,
+                                                                           example TEXT NOT NULL,
+                                                                           observation TEXT NOT NULL,
+                                                                           reasoning TEXT DEFAULT '',
+                                                                           status TEXT NOT NULL DEFAULT 'hypothesis',
+                                                                           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                                                           UNIQUE(pattern, example)
+                               )
+                           """)
+
         connection.commit()
 
 
@@ -165,7 +186,7 @@ def save_relationship(subject, relation, obj, reasoning=""):
     with get_connection() as connection:
         connection.execute("""
                            INSERT OR IGNORE INTO relationships
-            (subject, relation, object, reasoning)
+                (subject, relation, object, reasoning)
             VALUES (?, ?, ?, ?)
                            """, (
                                subject.lower().strip(),
@@ -288,6 +309,7 @@ def get_curiosities(status=None):
                                   FROM curiosities
                                   ORDER BY created_at
                                   """).fetchall()
+
 
 # -------------------------
 # FACTS AND KNOWLEDGE
@@ -412,3 +434,67 @@ def resolve_fact_conflict(subject, relationship, correct_information):
                            ))
 
     return True
+
+
+# -------------------------
+# GRAMMAR LEARNING
+# -------------------------
+
+def save_grammar_pattern(pattern, example, observation, reasoning=""):
+
+    if not all((pattern.strip(), example.strip(), observation.strip())):
+        return False
+
+    with get_connection() as connection:
+        connection.execute("""
+                           INSERT OR IGNORE INTO grammar_patterns
+                (pattern, example, observation, reasoning)
+            VALUES (?, ?, ?, ?)
+                           """, (
+                               pattern.strip(),
+                               example.strip(),
+                               observation.strip(),
+                               reasoning.strip()
+                           ))
+
+    return True
+
+
+def get_grammar_patterns(status=None):
+
+    with get_connection() as connection:
+
+        if status:
+            return connection.execute("""
+                                      SELECT id, pattern, example, observation,
+                                             reasoning, status
+                                      FROM grammar_patterns
+                                      WHERE status = ?
+                                      ORDER BY created_at
+                                      """, (status,)).fetchall()
+
+        return connection.execute("""
+                                  SELECT id, pattern, example, observation,
+                                         reasoning, status
+                                  FROM grammar_patterns
+                                  ORDER BY created_at
+                                  """).fetchall()
+
+
+def update_grammar_pattern_status(pattern_id, status):
+
+    allowed_statuses = {
+        "hypothesis",
+        "confirmed",
+        "rejected"
+    }
+
+    if status not in allowed_statuses:
+        raise ValueError("Invalid grammar pattern status.")
+
+    with get_connection() as connection:
+        connection.execute("""
+                           UPDATE grammar_patterns
+                           SET status = ?
+                           WHERE id = ?
+                           """, (status, pattern_id))

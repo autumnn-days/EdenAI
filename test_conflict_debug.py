@@ -1,18 +1,23 @@
-from learning.knowledge import extract_facts
-from memory.database import get_facts
+from learning.grammar import observe_sentence
 
-print("\n=== EXISTING SHARK FACTS ===")
+sentences = [
+    "I am a musician.",
+    "I am tired.",
+    "You are cool.",
+    "Music is good."
+]
 
-for fact in get_facts("shark"):
-    print(fact)
+for sentence in sentences:
+    result = observe_sentence(sentence)
 
-print("\n=== EXTRACTING BLUE FACT ===")
+    print("\nSentence:", sentence)
 
-result = extract_facts("The shark is blue.")
-
-print("Extraction result:", result)
-
-print("\n=== UPDATED SHARK FACTS ===")
-
-for fact in get_facts("shark"):
-    print(fact)
+    if result:
+        print("Pattern:", result["pattern"])
+        print("Subject:", result["subject"])
+        print("Verb:", result["verb"])
+        print("Object:", result["object"])
+        print("Complement:", result["complement"])
+        print("Evidence:", result["evidence_count"])
+    else:
+        print("No reliable observation.")
